@@ -295,11 +295,14 @@ public class WsWebSocketContainer implements WebSocketContainer, BackgroundProce
                 HttpResponse httpResponse = processResponse(response, channel, timeout);
                 if (httpResponse.status == Constants.PROXY_AUTHENTICATION_REQUIRED) {
                     return processAuthenticationChallenge(clientEndpointHolder, clientEndpointConfiguration, path,
-                            redirectSet, userProperties, request, httpResponse, AuthenticationType.PROXY);
+                            redirectSet, userProperties, "CONNECT", host + ":" + port, httpResponse,
+                            AuthenticationType.PROXY);
                 } else if (httpResponse.getStatus() != 200) {
                     throw new DeploymentException(sm.getString("wsWebSocketContainer.proxyConnectFail", selectedProxy,
                             Integer.toString(httpResponse.getStatus())));
                 }
+                // Proxy authentication either successful or not required.
+                userProperties.remove(Constants.PROXY_AUTHORIZATION_HEADER_NAME);
             }
 
             if (secure) {
@@ -342,6 +345,9 @@ public class WsWebSocketContainer implements WebSocketContainer, BackgroundProce
 
             if (httpResponse.status != 101) {
                 if (isRedirectStatus(httpResponse.status)) {
+                    // HTTP redirect. Authentication either successful or not required.
+                    userProperties.remove(Constants.AUTHORIZATION_HEADER_NAME);
+
                     List<String> locationHeader = httpResponse.getHandshakeResponse().getHeaders()
                             .get(Constants.LOCATION_HEADER_NAME);
 
@@ -375,14 +381,20 @@ public class WsWebSocketContainer implements WebSocketContainer, BackgroundProce
                             redirectSet);
 
                 } else if (httpResponse.status == Constants.UNAUTHORIZED) {
+                    String authenticationUri =
+                            new String(request.array(), StandardCharsets.ISO_8859_1).split("\\s", 3)[1];
                     return processAuthenticationChallenge(clientEndpointHolder, clientEndpointConfiguration, path,
-                            redirectSet, userProperties, request, httpResponse, AuthenticationType.WWW);
+                            redirectSet, userProperties, "GET", authenticationUri, httpResponse,
+                            AuthenticationType.WWW);
 
                 } else {
                     throw new DeploymentException(
                             sm.getString("wsWebSocketContainer.invalidStatus", Integer.toString(httpResponse.status)));
                 }
             }
+            // HTTP upgrade successful. Authentication either successful or not required.
+            userProperties.remove(Constants.AUTHORIZATION_HEADER_NAME);
+
             HandshakeResponse handshakeResponse = httpResponse.getHandshakeResponse();
             clientEndpointConfiguration.getConfigurator().afterResponse(handshakeResponse);
 
@@ -470,8 +482,9 @@ public class WsWebSocketContainer implements WebSocketContainer, BackgroundProce
 
     private Session processAuthenticationChallenge(ClientEndpointHolder clientEndpointHolder,
             ClientEndpointConfig clientEndpointConfiguration, URI path, Set<URI> redirectSet,
-            Map<String, Object> userProperties, ByteBuffer request, HttpResponse httpResponse,
-            AuthenticationType authenticationType) throws DeploymentException, AuthenticationException {
+            Map<String, Object> userProperties, String authenticationMethod, String authenticationUri,
+            HttpResponse httpResponse, AuthenticationType authenticationType)
+            throws DeploymentException, AuthenticationException {
 
         if (userProperties.get(authenticationType.getAuthorizationHeaderName()) != null) {
             throw new DeploymentException(sm.getString("wsWebSocketContainer.failedAuthentication",
@@ -496,10 +509,8 @@ public class WsWebSocketContainer implements WebSocketContainer, BackgroundProce
                     Integer.valueOf(httpResponse.status), authScheme));
         }
 
-        String requestUri = new String(request.array(), StandardCharsets.ISO_8859_1).split("\\s", 3)[1];
-
         userProperties.put(authenticationType.getAuthorizationHeaderName(),
-                auth.getAuthorization(requestUri, authenticateHeaders.get(0),
+                auth.getAuthorization(authenticationMethod, authenticationUri, authenticateHeaders.get(0),
                         (String) userProperties.get(authenticationType.getUserNameProperty()),
                         (String) userProperties.get(authenticationType.getUserPasswordProperty()),
                         (String) userProperties.get(authenticationType.getUserRealmProperty())));
