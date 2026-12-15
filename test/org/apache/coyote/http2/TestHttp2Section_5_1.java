@@ -16,6 +16,7 @@
  */
 package org.apache.coyote.http2;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.logging.Level;
 import java.util.logging.LogManager;
@@ -313,6 +314,78 @@ public class TestHttp2Section_5_1 extends Http2TestBase {
     }
 
 
+    /*
+     * The limit on concurrent streams has to be enforced even if the client
+     * never acknowledges the server's SETTINGS frame. Otherwise a client can
+     * open an unlimited number of concurrent streams simply by not sending the
+     * ACK.
+     */
+    @Test
+    public void testExceedMaxActiveStreamsWithoutSettingsAck() throws Exception {
+        // http2Connect() - modified
+        enableHttp2(1);
+        configureAndStartWebApplication();
+        openClientConnection();
+        // Replace the client so that it never ACKs the server's settings
+        output = new NoSettingsAckTestOutput();
+        parser = new TesterHttp2Parser("-1", input, output);
+        doHttpUpgrade();
+        sendClientPreface();
+
+        // validateHttp2InitialResponse() - modified
+        parser.readFrame();
+        parser.readFrame();
+        parser.readFrame();
+        parser.readFrame();
+        parser.readFrame();
+
+        // No 0-Settings-End as the client does not ACK the server's settings
+        Assert.assertEquals("0-Settings-[3]-[1]\n" + "0-Settings-Ack\n" +
+                "0-Ping-[0,0,0,0,0,0,0,1]\n" + getSimpleResponseTrace(1), output.getTrace());
+        output.clearTrace();
+
+        sendLargeGetRequest(3);
+
+        sendSimpleGetRequest(5);
+
+        // Default connection window size is 64k-1.
+        // Initial request will have used 8k leaving 56k-1.
+        // Stream window will be 64k-1.
+        // Expecting
+        // 1 * headers
+        // 56k-1 of body (7 * ~8k)
+        // 1 * error
+        // for a total of 9 frames (could be in any order)
+        for (int i = 0; i < 9; i++) {
+            parser.readFrame();
+        }
+
+        Assert.assertTrue(output.getTrace(),
+                output.getTrace().contains("5-RST-[" + Http2Error.REFUSED_STREAM.getCode() + "]"));
+        output.clearTrace();
+
+        // Connection window is zero.
+        // Stream window is 8k
+
+        // Reset stream 3 (client cancel)
+        sendRst(3, Http2Error.NO_ERROR.getCode());
+        // Client reset triggers a write error which in turn triggers a server
+        // reset
+        parser.readFrame();
+        Assert.assertEquals("3-RST-[5]\n", output.getTrace());
+        output.clearTrace();
+
+        // Open up the connection window.
+        sendWindowUpdate(0, (1 << 31) - 2);
+
+        // Confirm another request can be sent once concurrency falls back below limit
+        sendSimpleGetRequest(7);
+        parser.readFrame();
+        parser.readFrame();
+        Assert.assertEquals(getSimpleResponseTrace(7), output.getTrace());
+    }
+
+
     @Test
     public void testErrorOnWaitingStream01() throws Exception {
         LogManager.getLogManager().getLogger("org.apache.coyote.http2").setLevel(Level.ALL);
@@ -430,5 +503,19 @@ public class TestHttp2Section_5_1 extends Http2TestBase {
         parser.readFrame();
         Assert.assertTrue(output.getTrace(),
                 output.getTrace().contains("0-Goaway-[5]-[" + Http2Error.FLOW_CONTROL_ERROR.getCode() + "]"));
+    }
+
+
+    /*
+     * Client that never ACKs the server's SETTINGS frame.
+     */
+    private class NoSettingsAckTestOutput extends TestOutput {
+
+        @Override
+        public void settingsEnd(boolean ack) throws IOException {
+            if (ack) {
+                super.settingsEnd(ack);
+            }
+        }
     }
 }
