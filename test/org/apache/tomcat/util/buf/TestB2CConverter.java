@@ -140,4 +140,26 @@ public class TestB2CConverter {
         }
         Assert.assertNotNull(e);
     }
+
+    @Test
+    public void testRecycleWithDecoderResetFailure() throws Exception {
+        B2CConverter conv = new B2CConverter(new TesterResetFailCharset());
+        ByteChunk bc = new ByteChunk();
+        CharChunk cc = new CharChunk(32);
+
+        // First use ends part way through a multi-byte character
+        bc.append(new byte[] { 'A', (byte) 0xC3 }, 0, 2);
+        conv.convert(bc, cc, false);
+        Assert.assertEquals("A", cc.toString());
+        bc.recycle();
+        cc.recycle();
+
+        // A failure to reset the decoder must not prevent recycling
+        conv.recycle();
+
+        // The next use must not see any data from the previous use
+        bc.append(new byte[] { 'B', 'C' }, 0, 2);
+        conv.convert(bc, cc, true);
+        Assert.assertEquals("BC", cc.toString());
+    }
 }

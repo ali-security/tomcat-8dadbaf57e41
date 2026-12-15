@@ -30,7 +30,9 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import org.apache.catalina.Context;
+import org.apache.catalina.Session;
 import org.apache.catalina.Valve;
+import org.apache.catalina.session.StandardSession;
 import org.apache.catalina.startup.SimpleHttpClient;
 import org.apache.catalina.startup.TesterMapRealm;
 import org.apache.catalina.startup.TesterServlet;
@@ -255,6 +257,33 @@ public class TestFormAuthenticator extends TomcatBaseTest {
         doTest("GET", "GET", NO_100_CONTINUE,
                 CLIENT_USE_COOKIES, SERVER_USE_COOKIES, SERVER_CHANGE_SESSID,
                 CLIENT_USE_HTTP_10);
+    }
+
+
+    /*
+     * The saved request URL is the redirect target after a successful FORM
+     * login. A leading run of '/' and '\' characters must be collapsed so the
+     * redirect is never treated as a protocol relative redirect to another
+     * host.
+     */
+    @Test
+    public void testSavedRequestURLNotProtocolRelative() {
+        doTestSavedRequestURL("//evil.example.com/", null, "/evil.example.com/");
+        doTestSavedRequestURL("///evil.example.com/", null, "/evil.example.com/");
+        doTestSavedRequestURL("/\\evil.example.com/", null, "/evil.example.com/");
+        doTestSavedRequestURL("\\/evil.example.com/", null, "/evil.example.com/");
+        doTestSavedRequestURL("//\\evil.example.com/", "a=b", "/evil.example.com/?a=b");
+        doTestSavedRequestURL("/test/page", "a=b", "/test/page?a=b");
+    }
+
+
+    private void doTestSavedRequestURL(String requestURI, String queryString, String expected) {
+        SavedRequest saved = new SavedRequest();
+        saved.setRequestURI(requestURI);
+        saved.setQueryString(queryString);
+        Session session = new StandardSession(null);
+        session.setNote(Constants.FORM_REQUEST_NOTE, saved);
+        Assert.assertEquals(expected, new FormAuthenticator().savedRequestURL(session));
     }
 
 
